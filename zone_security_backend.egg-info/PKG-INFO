@@ -1,0 +1,85 @@
+Metadata-Version: 2.4
+Name: zone-security-backend
+Version: 1.0.0
+Summary: Zone Security Backend with Face Recognition and Pose Detection
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi>=0.141.1
+Requires-Dist: uvicorn[standard]>=0.52.1
+Requires-Dist: pydantic>=2.7.0
+Requires-Dist: pydantic-settings>=2.3.0
+Requires-Dist: opencv-python>=4.10.0
+Requires-Dist: face-recognition>=1.3.0
+Requires-Dist: ultralytics>=8.2.0
+Requires-Dist: torch>=2.3.0
+Requires-Dist: numpy>=1.26.0
+Requires-Dist: python-multipart>=0.0.9
+Requires-Dist: websockets>=12.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.2.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"
+Requires-Dist: httpx>=0.27.0; extra == "dev"
+Requires-Dist: pytest-cov>=5.0.0; extra == "dev"
+Requires-Dist: ruff>=0.5.0; extra == "dev"
+Requires-Dist: mypy>=1.10.0; extra == "dev"
+Requires-Dist: pre-commit>=3.7.0; extra == "dev"
+
+# Zone Security Backend
+
+A FastAPI-based backend for real-time face recognition and security zone monitoring using YOLO pose detection.
+
+## Architecture
+
+```
+app/
+├── config/         # Configuration management (Pydantic Settings)
+├── models/         # Pydantic data models & schemas
+├── services/       # Business logic (face recognition, YOLO, zone management)
+├── routes/         # API endpoints (REST + WebSocket)
+├── deps/           # FastAPI dependency injection providers
+��── main.py         # Application factory with lifespan
+```
+
+## Quick Start
+
+```bash
+# Install dependencies
+pip install -e ".[dev]"
+
+# Run the server
+python run.py
+```
+
+## Configuration
+
+Copy `.env.example` to `.env` and adjust settings:
+
+```bash
+cp .env.example .env
+```
+
+## API Endpoints
+
+### REST
+- `GET /api/health` - Health check
+- `POST /api/register-person` - Register a new authorized face (multipart/form-data)
+
+### WebSocket
+- `WS /ws/stream/{camera_id}` - Real-time video stream with detection
+- `WS /ws/zones/{camera_id}` - Zone management only
+
+## Development
+
+```bash
+# Run tests
+pytest
+
+# Lint
+ruff check .
+
+# Format
+ruff format .
+
+# Type check
+mypy app
+```
