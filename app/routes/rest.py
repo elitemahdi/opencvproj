@@ -148,42 +148,20 @@ async def delete_registered_person(
 # ==================== Camera Zones Management ====================
 
 
+from app.services.zone_storage import ZoneStorageService
+
+
 @router.get("/cameras/{camera_id}/zones", response_model=ZoneListResponse)
-async def get_camera_zones(
-    camera_id: str,
-    db_service: DatabaseService = DatabaseServiceDep,
-):
+async def get_camera_zones(camera_id: str):
     """Get all configured security zones for a camera."""
-    try:
-        zones_db = await db_service.get_zones_by_camera(camera_id)
-        zones_list = []
-        for z in zones_db:
-            try:
-                poly = json.loads(z.polygon_json)
-            except Exception:
-                poly = []
-            zones_list.append(
-                ZoneModel(
-                    id=z.id,
-                    camera_id=z.camera_id,
-                    zone_name=z.zone_name,
-                    zone_type=z.zone_type.value if hasattr(z.zone_type, "value") else str(z.zone_type),
-                    polygon=poly,
-                    frame_width=z.frame_width,
-                    frame_height=z.frame_height,
-                )
-            )
-        return ZoneListResponse(camera_id=camera_id, zones=zones_list)
-    except Exception as e:
-        print(f"DB error fetching zones: {e}")
-        return ZoneListResponse(camera_id=camera_id, zones=[])
+    zones = await ZoneStorageService.get_zones(camera_id)
+    return ZoneListResponse(camera_id=camera_id, zones=zones)
 
 
 @router.post("/cameras/{camera_id}/zones", response_model=ZoneModel)
 async def create_or_update_zone(
     camera_id: str,
     zone_data: ZoneCreateRequest,
-    db_service: DatabaseService = DatabaseServiceDep,
 ):
     """Create or update a security zone for a camera."""
     if len(zone_data.polygon) < 3:
@@ -192,78 +170,52 @@ async def create_or_update_zone(
             detail="Zone polygon must contain at least 3 points."
         )
 
-    zone = await db_service.save_zone(
+    zone_obj = ZoneModel(
         camera_id=camera_id,
         zone_name=zone_data.zone_name,
         zone_type=zone_data.zone_type,
         polygon=zone_data.polygon,
-        frame_size=(zone_data.frame_width or 0, zone_data.frame_height or 0) if zone_data.frame_width else None,
+        frame_width=zone_data.frame_width,
+        frame_height=zone_data.frame_height,
     )
 
-    return ZoneModel(
-        id=zone.id,
-        camera_id=zone.camera_id,
-        zone_name=zone.zone_name,
-        zone_type=zone.zone_type.value if hasattr(zone.zone_type, "value") else str(zone.zone_type),
-        polygon=json.loads(zone.polygon_json),
-        frame_width=zone.frame_width,
-        frame_height=zone.frame_height,
-    )
+    saved_zone = await ZoneStorageService.add_or_update_zone(camera_id, zone_obj)
+    return saved_zone
 
 
 @router.post("/cameras/{camera_id}/zones/sync", response_model=ZoneListResponse)
 async def sync_camera_zones(
     camera_id: str,
     zones: list[ZoneCreateRequest],
-    db_service: DatabaseService = DatabaseServiceDep,
 ):
     """Bulk synchronize / replace all zones for a camera."""
-    zones_payload = [
-        {
-            "zone_name": z.zone_name,
-            "zone_type": z.zone_type,
-            "polygon": z.polygon,
-        }
+    zones_models = [
+        ZoneModel(
+            camera_id=camera_id,
+            zone_name=z.zone_name,
+            zone_type=z.zone_type,
+            polygon=z.polygon,
+            frame_width=z.frame_width,
+            frame_height=z.frame_height,
+        )
         for z in zones
     ]
 
-    saved_zones = await db_service.sync_camera_zones(camera_id, zones_payload)
-
-    return ZoneListResponse(
-        camera_id=camera_id,
-        zones=[
-            ZoneModel(
-                id=z.id,
-                camera_id=z.camera_id,
-                zone_name=z.zone_name,
-                zone_type=z.zone_type.value if hasattr(z.zone_type, "value") else str(z.zone_type),
-                polygon=json.loads(z.polygon_json),
-                frame_width=z.frame_width,
-                frame_height=z.frame_height,
-            )
-            for z in saved_zones
-        ],
-    )
+    saved_zones = await ZoneStorageService.sync_zones(camera_id, zones_models)
+    return ZoneListResponse(camera_id=camera_id, zones=saved_zones)
 
 
 @router.delete("/cameras/{camera_id}/zones/{zone_id}")
-async def delete_camera_zone(
-    camera_id: str,
-    zone_id: int,
-    db_service: DatabaseService = DatabaseServiceDep,
-):
+async def delete_camera_zone(camera_id: str, zone_id: int):
     """Delete a specific zone from a camera."""
-    success = await db_service.delete_zone(camera_id, zone_id)
+    success = await ZoneStorageService.delete_zone(camera_id, zone_id)
     if not success:
         raise HTTPException(status_code=404, detail="Zone not found")
     return {"status": "success", "message": f"Deleted zone {zone_id}"}
 
 
 @router.delete("/cameras/{camera_id}/zones")
-async def clear_all_camera_zones(
-    camera_id: str,
-    db_service: DatabaseService = DatabaseServiceDep,
-):
+async def clear_all_camera_zones(camera_id: str):
     """Clear all configured zones for a camera."""
-    count = await db_service.clear_zones_by_camera(camera_id)
+    count = await ZoneStorageService.clear_zones(camera_id)
     return {"status": "success", "message": f"Cleared {count} zones for camera {camera_id}"}

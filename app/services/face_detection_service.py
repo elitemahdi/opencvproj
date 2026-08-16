@@ -15,8 +15,9 @@ def is_detection_inside_zone(
     frame_height: int,
 ) -> bool:
     """
-    Check if detection center point or face bounding box is inside the zone polygon.
-    Supports both pixel coordinates and normalized (0.0 - 1.0) coordinates.
+    Check if detection center point is inside the zone polygon.
+    Strictly uses the face center point (matching the visible dot in Flutter UI)
+    so alerts trigger only when the center dot actually crosses into the zone.
     """
     if not polygon or len(polygon) < 3:
         return False
@@ -34,29 +35,9 @@ def is_detection_inside_zone(
 
     poly_np = np.array(pts, dtype=np.int32)
 
-    # 1. Test face center point (matches the dot drawn in Flutter UI)
+    # Strictly test the face center point (matching the dot visible in Flutter UI)
     cx, cy = detection.center_point
-    if cv2.pointPolygonTest(poly_np, (float(cx), float(cy)), False) >= 0:
-        return True
-
-    # 2. Test face box center & corners for responsive zone boundary detection
-    if detection.box:
-        left, top, right, bottom = detection.box
-        box_center = ((left + right) / 2.0, (top + bottom) / 2.0)
-        if cv2.pointPolygonTest(poly_np, box_center, False) >= 0:
-            return True
-
-        corners = [
-            (float(left), float(top)),
-            (float(right), float(top)),
-            (float(left), float(bottom)),
-            (float(right), float(bottom)),
-        ]
-        for c in corners:
-            if cv2.pointPolygonTest(poly_np, c, False) >= 0:
-                return True
-
-    return False
+    return cv2.pointPolygonTest(poly_np, (float(cx), float(cy)), False) >= 0
 
 
 def is_point_inside_polygon(
