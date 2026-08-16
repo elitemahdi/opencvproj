@@ -112,14 +112,14 @@ class YOLOPoseService:
             if left >= right or top >= bottom:
                 continue
 
-            # Use PERSON body center for zone checking (not face center)
-            person_center_x = int((p_left + p_right) / 2)
-            person_center_y = int((p_top + p_bottom) / 2)
+            # Face box center (matches the center dot drawn in Flutter UI)
+            face_center_x = int((left + right) / 2)
+            face_center_y = int((top + bottom) / 2)
 
             detection = PersonDetection(
                 box=(left, top, right, bottom),
                 face_box=(left, top, right, bottom),
-                center_point=(person_center_x, person_center_y),  # Person body center for zone checking
+                center_point=(face_center_x, face_center_y),  # Face center matching Flutter overlay dot
             )
             detections.append(detection)
 

@@ -35,9 +35,21 @@ async def lifespan(app: FastAPI):
         print(f"Warning: Database initialization failed: {e}")
 
     # Pre-warm services (triggers lazy loading)
-    get_face_service()
+    face_service = get_face_service()
     get_yolo_service()
     get_face_detection_service()
+
+    # Sync face encodings from DB if available
+    try:
+        from app.db.service import DatabaseService
+        async with database.session_factory() as session:
+            db_svc = DatabaseService(session)
+            db_faces = await db_svc.get_all_registered_faces()
+            if db_faces:
+                face_service.sync_with_db_faces(db_faces)
+                print(f"Synced {len(db_faces)} registered faces from database")
+    except Exception as e:
+        print(f"Note: Face database sync skipped: {e}")
 
     print("All services initialized successfully")
 

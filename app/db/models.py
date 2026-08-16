@@ -16,6 +16,7 @@ class EventType(PyEnum):
     """Types of security events."""
     ZONE_BREACH = "zone_breach"
     UNAUTHORIZED_ENTRY = "unauthorized_entry"
+    ADMIN_VIOLATION = "admin_violation"
     PERSON_DETECTED = "person_detected"
     FACE_REGISTERED = "face_registered"
     SYSTEM_START = "system_start"
@@ -23,7 +24,11 @@ class EventType(PyEnum):
 
 
 class ZoneType(PyEnum):
-    """Zone types."""
+    """Zone security types."""
+    BANNED = "banned"          # Strictly no entry for anyone
+    SECURED = "secured"        # Only registered persons (user or admin)
+    ADMIN = "admin"            # Only admins can enter
+    # Backward compatibility aliases
     UNAUTHORIZED = "unauthorized_zone"
     RESTRICTED = "restricted_zone"
 
@@ -36,7 +41,9 @@ class SecurityEvent(Base):
     camera_id: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
     event_type: Mapped[EventType] = mapped_column(Enum(EventType), index=True, nullable=False)
     zone_type: Mapped[Optional[ZoneType]] = mapped_column(Enum(ZoneType), nullable=True)
+    zone_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     person_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    person_role: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     is_authorized: Mapped[bool] = mapped_column(default=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     frame_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -62,13 +69,14 @@ class SecurityEvent(Base):
 
 
 class RegisteredFace(Base):
-    """Registered face metadata."""
+    """Registered face metadata and user account."""
     __tablename__ = "registered_faces"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), unique=True, index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(50), default="user", nullable=False)  # "user" or "admin"
     image_filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    encoding_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON array of floats
+    encoding_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON array of floats (128-d)
     registered_by: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), 
@@ -83,7 +91,7 @@ class RegisteredFace(Base):
     )
 
     def __repr__(self) -> str:
-        return f"<RegisteredFace(id={self.id}, name={self.name})>"
+        return f"<RegisteredFace(id={self.id}, name={self.name}, role={self.role})>"
 
 
 class ZoneConfiguration(Base):
@@ -92,6 +100,7 @@ class ZoneConfiguration(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     camera_id: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    zone_name: Mapped[str] = mapped_column(String(100), default="Zone", nullable=False)
     zone_type: Mapped[ZoneType] = mapped_column(Enum(ZoneType), nullable=False)
     polygon_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array of [[x, y], ...]
     frame_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -109,8 +118,8 @@ class ZoneConfiguration(Base):
     )
 
     __table_args__ = (
-        Index("ix_zone_config_camera_type", "camera_id", "zone_type", unique=True),
+        Index("ix_zone_config_camera", "camera_id"),
     )
 
     def __repr__(self) -> str:
-        return f"<ZoneConfiguration(camera={self.camera_id}, type={self.zone_type})>"
+        return f"<ZoneConfiguration(id={self.id}, camera={self.camera_id}, name={self.zone_name}, type={self.zone_type})>"
