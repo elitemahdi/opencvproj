@@ -219,3 +219,87 @@ async def clear_all_camera_zones(camera_id: str):
     """Clear all configured zones for a camera."""
     count = await ZoneStorageService.clear_zones(camera_id)
     return {"status": "success", "message": f"Cleared {count} zones for camera {camera_id}"}
+
+
+# ==================== Heatmap Analytics ====================
+
+
+from fastapi import Query, Response
+from app.services.movement_service import get_movement_service
+
+
+@router.get("/generate-heatmap")
+async def generate_heatmap_api(
+    camera_id: str = Query("cam_mobile_01", description="Camera identifier"),
+    person_name: Optional[str] = Query(None, description="Filter by person name"),
+    only_unauthorized: bool = Query(False, description="Filter only unauthorized intruders"),
+    start_time: Optional[str] = Query(None, description="ISO-8601 start timestamp"),
+    end_time: Optional[str] = Query(None, description="ISO-8601 end timestamp"),
+    width: int = Query(640, ge=100, le=3840, description="Output image width"),
+    height: int = Query(480, ge=100, le=2160, description="Output image height"),
+):
+    """Generate a 4-channel BGRA PNG spatial density heatmap."""
+    movement_service = get_movement_service()
+    png_bytes = await movement_service.generate_heatmap(
+        camera_id=camera_id,
+        person_name=person_name,
+        only_unauthorized=only_unauthorized,
+        start_time_str=start_time,
+        end_time_str=end_time,
+        width=width,
+        height=height,
+    )
+    return Response(content=png_bytes, media_type="image/png")
+
+
+# ==================== Camera Reference Frame / Background Snapshot ====================
+
+from pathlib import Path
+
+# In-memory cache for camera background snapshots
+_reference_frames_cache: dict[str, bytes] = {}
+
+
+@router.post("/cameras/{camera_id}/reference-frame")
+async def save_camera_reference_frame(
+    camera_id: str,
+    file: UploadFile = File(...),
+):
+    """Save a background reference frame snapshot for a camera."""
+    bytes_data = await file.read()
+    if not bytes_data:
+        raise HTTPException(status_code=400, detail="Empty image data")
+
+    # Save to disk
+    snapshot_dir = Path("camera_snapshots")
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    file_path = snapshot_dir / f"{camera_id}_reference.jpg"
+    file_path.write_bytes(bytes_data)
+
+    # Cache in memory
+    _reference_frames_cache[camera_id] = bytes_data
+
+    return {
+        "status": "success",
+        "message": f"Reference background frame saved for camera {camera_id}",
+    }
+
+
+@router.get("/cameras/{camera_id}/reference-frame")
+async def get_camera_reference_frame(camera_id: str):
+    """Get the background reference frame snapshot for a camera."""
+    # 1. Check in-memory cache
+    if camera_id in _reference_frames_cache:
+        return Response(content=_reference_frames_cache[camera_id], media_type="image/jpeg")
+
+    # 2. Check disk
+    file_path = Path("camera_snapshots") / f"{camera_id}_reference.jpg"
+    if file_path.exists():
+        bytes_data = file_path.read_bytes()
+        _reference_frames_cache[camera_id] = bytes_data
+        return Response(content=bytes_data, media_type="image/jpeg")
+
+    raise HTTPException(
+        status_code=404,
+        detail=f"No reference frame set for camera {camera_id}",
+    )

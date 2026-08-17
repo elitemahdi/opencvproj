@@ -122,9 +122,10 @@ class FaceEncoding(BaseModel):
 class PersonDetection(BaseModel):
     """Internal representation of a detected person."""
 
-    box: tuple[int, int, int, int]  # left, top, right, bottom
+    box: tuple[int, int, int, int]  # left, top, right, bottom (face box)
     face_box: tuple[int, int, int, int] | None = None
-    center_point: tuple[int, int]
+    center_point: tuple[int, int]  # Face center for zones & UI cube
+    ground_point: tuple[int, int] = (0, 0)  # Feet/ground anchor (x, y) for spatial heatmaps
     encoding: list[float] | None = None
     is_authorized: bool = False
     name: str = "Unknown Intruder"

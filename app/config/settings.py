@@ -27,7 +27,6 @@ class Settings(BaseSettings):
     reload: bool = Field(default=False, alias="RELOAD")
 
     # Paths
-    faces_dir: Path = Field(default=Path("authorized_faces"), alias="FACES_DIR")
     models_dir: Path = Field(default=Path("."), alias="MODELS_DIR")
 
     # Models

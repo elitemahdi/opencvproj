@@ -7,9 +7,11 @@ from app.services import (
     FaceRecognitionService,
     YOLOPoseService,
     FaceDetectionService,
+    MovementService,
     get_face_service,
     get_yolo_service,
     get_face_detection_service,
+    get_movement_service,
 )
 
 # Re-export
@@ -18,16 +20,19 @@ __all__ = [
     "get_face_service",
     "get_yolo_service",
     "get_face_detection_service",
+    "get_movement_service",
     "get_database_service",
     "Settings",
     "FaceRecognitionService",
     "YOLOPoseService",
     "FaceDetectionService",
+    "MovementService",
     "DatabaseService",
     "SettingsDep",
     "FaceServiceDep",
     "YoloServiceDep",
     "FaceDetectionServiceDep",
+    "MovementServiceDep",
     "DatabaseServiceDep",
 ]
 
@@ -36,4 +41,5 @@ SettingsDep = Depends(get_settings)
 FaceServiceDep = Depends(get_face_service)
 YoloServiceDep = Depends(get_yolo_service)
 FaceDetectionServiceDep = Depends(get_face_detection_service)
+MovementServiceDep = Depends(get_movement_service)
 DatabaseServiceDep = Depends(get_database_service)

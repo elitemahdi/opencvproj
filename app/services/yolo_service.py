@@ -1,10 +1,16 @@
 """YOLO pose detection service - GPU accelerated person detection and keypoint extraction."""
+import warnings
 from pathlib import Path
 from typing import Any
 import cv2
 import numpy as np
 import torch
 from ultralytics import YOLO
+
+# Suppress Ultralytics deprecation & internal warnings
+warnings.filterwarnings("ignore", message=".*half.*is deprecated.*")
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=UserWarning, module="ultralytics.*")
 
 from app.config import get_settings
 from app.models import PersonDetection
@@ -27,6 +33,12 @@ class YOLOPoseService:
         """Lazy-load the YOLO model."""
         if self._model is None:
             self._model = YOLO(str(self.model_path)).to(self.device)
+            if self.is_cuda:
+                try:
+                    if hasattr(self._model, "model") and self._model.model is not None:
+                        self._model.model.half()
+                except Exception:
+                    pass
             self._warmup()
         return self._model
 
@@ -40,7 +52,6 @@ class YOLOPoseService:
             self._model.predict(
                 dummy_img,
                 imgsz=320,
-                half=self.is_cuda,
                 device=self.device,
                 verbose=False,
             )
@@ -59,7 +70,6 @@ class YOLOPoseService:
         return self.model.predict(
             frame,
             imgsz=320,
-            half=self.is_cuda,
             device=self.device,
             verbose=False,
         )
@@ -156,10 +166,15 @@ class YOLOPoseService:
             face_center_x = int((left + right) / 2)
             face_center_y = int((top + bottom) / 2)
 
+            # Ground anchor point (feet / body base) for accurate spatial heatmaps
+            ground_x = int((p_left + p_right) / 2)
+            ground_y = int(min(h - 1, max(0, p_bottom)))
+
             detection = PersonDetection(
                 box=(left, top, right, bottom),
                 face_box=(left, top, right, bottom),
                 center_point=(face_center_x, face_center_y),  # Face center matching Flutter overlay dot
+                ground_point=(ground_x, ground_y),  # Ground contact anchor for movement tracking
             )
             detections.append(detection)
 

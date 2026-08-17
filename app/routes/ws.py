@@ -14,6 +14,7 @@ from app.deps import FaceDetectionServiceDep, FaceServiceDep, YoloServiceDep
 from app.models import Detection, StreamResponse, ZoneModel
 from app.services import FaceDetectionService, FaceRecognitionService, YOLOPoseService
 from app.services.zone_storage import ZoneStorageService
+from app.services.movement_service import get_movement_service
 
 router = APIRouter(tags=["stream"])
 
@@ -226,6 +227,18 @@ async def _process_frame(
         if frame is None:
             return
 
+        # Auto-cache first frame as camera background snapshot if not set
+        from app.routes.rest import _reference_frames_cache
+        if camera_id not in _reference_frames_cache:
+            _reference_frames_cache[camera_id] = img_bytes
+            try:
+                from pathlib import Path
+                snapshot_dir = Path("camera_snapshots")
+                snapshot_dir.mkdir(parents=True, exist_ok=True)
+                (snapshot_dir / f"{camera_id}_reference.jpg").write_bytes(img_bytes)
+            except Exception:
+                pass
+
         h, w, _ = frame.shape
 
         # 2. GPU Accelerated YOLO pose detection (1-3ms)
@@ -248,9 +261,22 @@ async def _process_frame(
             frame_height=h,
         )
 
-        # 5. Build response
+        # 5. Build response & dispatch non-blocking movement tracking
         response_detections: list[Detection] = []
+        movement_svc = get_movement_service()
+
         for det in updated_detections:
+            # Record spatial ground anchor point for heatmaps (non-blocking)
+            gx, gy = det.ground_point
+            name_to_log = det.name if det.is_authorized else "Unknown Intruder"
+            movement_svc.record_movement_background(
+                camera_id=camera_id,
+                person_name=name_to_log,
+                is_authorized=det.is_authorized,
+                x=gx,
+                y=gy,
+            )
+
             response_detections.append(
                 Detection(
                     box=list(det.box),
