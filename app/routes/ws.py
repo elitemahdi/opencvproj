@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
-from app.deps import FaceDetectionServiceDep, FaceServiceDep, YoloServiceDep
-from app.models import Detection, StreamResponse, ZoneModel
-from app.services import FaceDetectionService, FaceRecognitionService, YOLOPoseService
+from app.deps import FaceDetectionServiceDep, FaceServiceDep, HeatmapServiceDep, YoloServiceDep
+from app.models import Detection, HeatmapBackgroundRequest, HeatmapBackgroundResponse, HeatmapControlRequest, HeatmapData, StreamResponse, ZoneModel
+from app.services import FaceDetectionService, FaceRecognitionService, HeatmapService, YOLOPoseService
 from app.services.zone_storage import ZoneStorageService
 
 router = APIRouter(tags=["stream"])
@@ -114,23 +114,21 @@ async def camera_stream_websocket(
     """
     await websocket.accept()
 
-    # Preload face encodings
-    face_service.get_known_encodings()
-
-    # Load initial zones into memory
-    active_zones = await ZoneStorageService.get_zones(camera_id)
-    tracker = StreamFaceTracker()
-
-    # Send initial zones configuration to client
-    await websocket.send_json(
-        {
-            "status": "connected",
-            "camera_id": camera_id,
-            "zones": [z.model_dump() for z in active_zones],
-        }
-    )
-
     try:
+        # Initialize heatmap service
+        heatmap_service = get_heatmap_service(camera_id)
+        active_zones = await ZoneStorageService.get_zones(camera_id)
+        tracker = StreamFaceTracker()
+
+        # Send initial zones configuration to client
+        await websocket.send_json(
+            {
+                "status": "connected",
+                "camera_id": camera_id,
+                "zones": [z.model_dump() for z in active_zones],
+            }
+        )
+
         while True:
             data_text = await websocket.receive_text()
             data = json.loads(data_text)
@@ -183,7 +181,53 @@ async def camera_stream_websocket(
                 )
                 continue
 
-            # 3. Handle Video Frame (Ultra-fast in-memory processing)
+            # 3. Handle Heatmap Background Image
+            if "heatmap_background" in data:
+                frame_data = data["heatmap_background"]
+                img_bytes = base64.b64decode(frame_data)
+                np_arr = np.frombuffer(img_bytes, np.uint8)
+                frame = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
+                if frame is not None:
+                    if not heatmap_service._initialized:
+                        heatmap_service.initialize(frame)
+                    else:
+                        heatmap_service.set_background_image(frame)
+                    response = HeatmapBackgroundResponse(
+                        status="success",
+                        message="Heatmap background updated",
+                        camera_id=camera_id,
+                        frame_width=frame.shape[1],
+                        frame_height=frame.shape[0],
+                    )
+                    await websocket.send_json(response.model_dump())
+                continue
+
+            # 4. Handle Heatmap Control
+            if "heatmap_control" in data:
+                action = data.get("heatmap_control")
+                if action == "enable":
+                    heatmap_service.toggle_enabled(True)
+                elif action == "disable":
+                    heatmap_service.toggle_enabled(False)
+                elif action == "reset":
+                    heatmap_service.reset_heatmap()
+                response = HeatmapBackgroundResponse(
+                    status="success",
+                    message=f"Heatmap {action}d",
+                    camera_id=camera_id,
+                    frame_width=heatmap_service._frame_width,
+                    frame_height=heatmap_service._frame_height,
+                )
+                await websocket.send_json(response.model_dump())
+                continue
+
+            # 5. Handle Heatmap Data Request
+            if data.get("get_heatmap") is True:
+                heatmap_data = heatmap_service.get_heatmap_data()
+                await websocket.send_json(heatmap_data.model_dump())
+                continue
+
+            # 6. Handle Video Frame (Ultra-fast in-memory processing)
             if "frame" in data:
                 await _process_frame(
                     websocket=websocket,
@@ -192,6 +236,7 @@ async def camera_stream_websocket(
                     face_service=face_service,
                     yolo_service=yolo_service,
                     face_detection_service=face_detection_service,
+                    heatmap_service=heatmap_service,
                     zones=active_zones,
                     tracker=tracker,
                 )
@@ -213,6 +258,7 @@ async def _process_frame(
     face_service: FaceRecognitionService,
     yolo_service: YOLOPoseService,
     face_detection_service: FaceDetectionService,
+    heatmap_service: HeatmapService,
     zones: list[ZoneModel],
     tracker: StreamFaceTracker,
 ) -> None:
@@ -228,18 +274,26 @@ async def _process_frame(
 
         h, w, _ = frame.shape
 
+        # Initialize heatmap if not already done
+        if not heatmap_service._initialized:
+            heatmap_service.initialize(frame)
+
         # 2. GPU Accelerated YOLO pose detection (1-3ms)
         results = yolo_service.predict(frame)
         detections = yolo_service.extract_detections(frame, results)
 
-        # 3. Fast face tracker with cached identity (0.01ms)
+        # 3. Update heatmap with person detections
+        detection_boxes = [det.box for det in detections]
+        heatmap_service.update_heatmap(detection_boxes)
+
+        # 4. Fast face tracker with cached identity (0.01ms)
         person_identities = tracker.get_and_update_identities(
             frame=frame,
             detections=detections,
             face_service=face_service,
         )
 
-        # 4. Instant multi-zone breach evaluation (0.05ms)
+        # 5. Instant multi-zone breach evaluation (0.05ms)
         updated_detections, alert_messages, overall_alert = face_detection_service.evaluate_detections_and_zones(
             detections=detections,
             person_identities=person_identities,
@@ -248,7 +302,7 @@ async def _process_frame(
             frame_height=h,
         )
 
-        # 5. Build response
+        # 6. Build response
         response_detections: list[Detection] = []
         for det in updated_detections:
             response_detections.append(
@@ -264,7 +318,10 @@ async def _process_frame(
                 )
             )
 
-        # 6. Overall status message
+        # 7. Get heatmap data
+        heatmap_data = heatmap_service.get_heatmap_data()
+
+        # 8. Overall status message
         if alert_messages:
             summary_msg = " | ".join(alert_messages)
         elif len(response_detections) > 0:
@@ -278,6 +335,7 @@ async def _process_frame(
             message=summary_msg,
             detections=response_detections,
             zones=zones,
+            heatmap=heatmap_data,
         )
 
         await websocket.send_json(response.model_dump())

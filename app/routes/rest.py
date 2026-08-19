@@ -64,17 +64,27 @@ async def register_person(
     if frame is None:
         raise HTTPException(status_code=400, detail="Invalid image file uploaded.")
 
-    # Try to register the face and get 128-d encoding
-    success, encoding = face_service.register_face(clean_name, frame, role=role_clean)
+    # Detect and encode face
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    face_locations = face_service.detect_faces(rgb_frame)
 
-    if not success:
+    if not face_locations:
         raise HTTPException(
             status_code=400,
             detail="No face detected in the image. Please make sure your face is clearly visible and try again."
         )
 
-    # Save to PostgreSQL database
+    encodings = face_service.encode_face(rgb_frame)
+    if not encodings:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not encode face. Please try with a clearer image."
+        )
+
+    encoding = encodings[0].tolist()
     image_filename = f"{clean_name.lower().replace(' ', '_')}.jpg"
+
+    # Save to PostgreSQL database
     try:
         await db_service.register_face(
             name=clean_name.title(),
@@ -85,6 +95,10 @@ async def register_person(
         await db_service.log_face_registered(name=clean_name.title(), role=role_clean, image_filename=image_filename)
     except Exception as e:
         print(f"Database save warning (running in standalone/fallback mode): {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to save to database: {e}")
+
+    # Sync face service with database
+    face_service.sync_with_db_faces(await db_service.get_all_registered_faces())
 
     return RegisterPersonResponse(
         status="success",
@@ -140,8 +154,10 @@ async def delete_registered_person(
         await db_service.delete_registered_face(name)
     except Exception as e:
         print(f"Warning deleting from DB: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete from database: {e}")
 
-    face_service.delete_face(name)
+    # Sync face service with database
+    face_service.sync_with_db_faces(await db_service.get_all_registered_faces())
     return {"status": "success", "message": f"Deleted person {name}"}
 
 

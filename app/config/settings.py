@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     default_unauth_zone: list[list[int]] = Field(default_factory=list, alias="DEFAULT_UNAUTH_ZONE")
     default_restr_zone: list[list[int]] = Field(default_factory=list, alias="DEFAULT_RESTR_ZONE")
 
+    # Heatmap settings
+    heatmap_enabled: bool = Field(default=True, alias="HEATMAP_ENABLED")
+    heatmap_decay_factor: float = Field(default=0.995, alias="HEATMAP_DECAY_FACTOR")  # Decay per frame
+    heatmap_intensity_increment: float = Field(default=0.1, alias="HEATMAP_INTENSITY_INCREMENT")  # Intensity added per detection
+    heatmap_background_update_interval: int = Field(default=300, alias="HEATMAP_BACKGROUND_UPDATE_INTERVAL")  # Frames between background updates
+    heatmap_max_intensity: float = Field(default=1.0, alias="HEATMAP_MAX_INTENSITY")
+
     # CORS
     cors_origins: list[str] = Field(default_factory=lambda: ["*"], alias="CORS_ORIGINS")
 

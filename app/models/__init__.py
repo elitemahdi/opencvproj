@@ -1,4 +1,5 @@
 """Pydantic data models / schemas for API contracts."""
+from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, Field
@@ -103,9 +104,49 @@ class StreamResponse(BaseModel):
     message: str
     detections: list[Detection]
     zones: list[ZoneModel] = []
+    heatmap: Optional[HeatmapData] = None
     # Legacy fields for backward compatibility
     unauthorized_zone: list[list[int]] = []
     restricted_zone: list[list[int]] = []
+
+
+# ==================== Heatmap Models ====================
+
+
+class HeatmapData(BaseModel):
+    """Heatmap data for transmission."""
+
+    camera_id: str
+    enabled: bool = True
+    frame_width: int
+    frame_height: int
+    heatmap: list[float] = []  # Flattened, downsampled heatmap values
+    scale_factor: int = 1  # Downsample factor used
+    max_intensity: float = 0.0
+
+
+class HeatmapBackgroundRequest(BaseModel):
+    """Request to set heatmap background image."""
+
+    camera_id: str
+    frame: str  # base64 encoded image
+
+
+class HeatmapBackgroundResponse(BaseModel):
+    """Response for heatmap background operations."""
+
+    status: str  # "success" or "error"
+    message: str
+    camera_id: str
+    frame_width: int
+    frame_height: int
+
+
+class HeatmapControlRequest(BaseModel):
+    """Request to control heatmap (enable/disable/reset)."""
+
+    camera_id: str
+    action: str  # "enable", "disable", "reset"
 
 
 # ==================== Internal Domain Models ====================
