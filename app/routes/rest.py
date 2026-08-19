@@ -1,9 +1,8 @@
-"""REST API routes - health check, face registration, user management, and zone configuration."""
-import json
+"""REST API routes - health check, face registration, user management, zone configuration, and heatmap."""
 import numpy as np
 import cv2
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 
 from app.deps import FaceServiceDep, SettingsDep, DatabaseServiceDep
 from app.models import (
@@ -44,7 +43,7 @@ async def register_person(
 ):
     """
     Register a new person with name, role ('user' or 'admin'), and face photo.
-    Saves to PostgreSQL database and updates face recognition model.
+    Saves to PostgreSQL database and updates face recognition in-memory cache.
     """
     # Validate name
     clean_name = name.strip()
@@ -64,13 +63,13 @@ async def register_person(
     if frame is None:
         raise HTTPException(status_code=400, detail="Invalid image file uploaded.")
 
-    # Try to register the face and get 128-d encoding
-    success, encoding = face_service.register_face(clean_name, frame, role=role_clean)
+    # Validate face and extract 128-d encoding (no file saved to disk)
+    success, encoding = face_service.extract_encoding_from_bgr(frame)
 
     if not success:
         raise HTTPException(
             status_code=400,
-            detail="No face detected in the image. Please make sure your face is clearly visible and try again."
+            detail="No face detected in the image. Please make sure your face is clearly visible and try again.",
         )
 
     # Save to PostgreSQL database
@@ -82,9 +81,14 @@ async def register_person(
             role=role_clean,
             encoding=encoding,
         )
-        await db_service.log_face_registered(name=clean_name.title(), role=role_clean, image_filename=image_filename)
+        await db_service.log_face_registered(
+            name=clean_name.title(), role=role_clean, image_filename=image_filename
+        )
+        # Refresh in-memory cache from DB
+        db_faces = await db_service.get_all_registered_faces()
+        face_service.sync_with_db_faces(db_faces)
     except Exception as e:
-        print(f"Database save warning (running in standalone/fallback mode): {e}")
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
     return RegisterPersonResponse(
         status="success",
@@ -96,37 +100,23 @@ async def register_person(
 
 @router.get("/persons", response_model=list[PersonInfo])
 async def list_registered_persons(
-    face_service: FaceRecognitionService = FaceServiceDep,
     db_service: DatabaseService = DatabaseServiceDep,
 ):
     """Get all registered persons with their assigned roles."""
     try:
         db_faces = await db_service.get_all_registered_faces()
-        if db_faces:
-            return [
-                PersonInfo(
-                    id=face.id,
-                    name=face.name,
-                    role=face.role or "user",
-                    image_filename=face.image_filename,
-                    created_at=face.created_at,
-                )
-                for face in db_faces
-            ]
+        return [
+            PersonInfo(
+                id=face.id,
+                name=face.name,
+                role=face.role or "user",
+                image_filename=face.image_filename,
+                created_at=face.created_at,
+            )
+            for face in db_faces
+        ]
     except Exception as e:
-        print(f"Warning fetching from DB: {e}")
-
-    # Fallback to in-memory face service
-    encodings, names, roles = face_service.get_known_encodings()
-    return [
-        PersonInfo(
-            id=idx + 1,
-            name=name,
-            role=role,
-            image_filename=f"{name.lower().replace(' ', '_')}.jpg",
-        )
-        for idx, (name, role) in enumerate(zip(names, roles))
-    ]
+        raise HTTPException(status_code=503, detail=f"Database unavailable: {e}")
 
 
 @router.delete("/persons/{name}")
@@ -137,11 +127,17 @@ async def delete_registered_person(
 ):
     """Delete a registered person."""
     try:
-        await db_service.delete_registered_face(name)
+        deleted = await db_service.delete_registered_face(name)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Person '{name}' not found.")
+        # Refresh in-memory cache
+        db_faces = await db_service.get_all_registered_faces()
+        face_service.sync_with_db_faces(db_faces)
+    except HTTPException:
+        raise
     except Exception as e:
-        print(f"Warning deleting from DB: {e}")
+        raise HTTPException(status_code=500, detail=f"Database error: {e}")
 
-    face_service.delete_face(name)
     return {"status": "success", "message": f"Deleted person {name}"}
 
 
@@ -167,7 +163,7 @@ async def create_or_update_zone(
     if len(zone_data.polygon) < 3:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Zone polygon must contain at least 3 points."
+            detail="Zone polygon must contain at least 3 points.",
         )
 
     zone_obj = ZoneModel(
@@ -219,3 +215,49 @@ async def clear_all_camera_zones(camera_id: str):
     """Clear all configured zones for a camera."""
     count = await ZoneStorageService.clear_zones(camera_id)
     return {"status": "success", "message": f"Cleared {count} zones for camera {camera_id}"}
+
+
+# ==================== Heatmap ====================
+
+
+from app.services.heatmap_service import get_heatmap_service, HeatmapService
+
+
+@router.post("/cameras/{camera_id}/heatmap/background")
+async def set_heatmap_background(
+    camera_id: str,
+    file: UploadFile = File(...),
+):
+    """
+    Set the background reference image for the heatmap overlay.
+    Send a JPEG frame captured from the camera.
+    """
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Invalid image file.")
+
+    heatmap_svc = get_heatmap_service(camera_id)
+    heatmap_svc.set_background(frame)
+    return {"status": "success", "message": "Background image updated."}
+
+
+@router.get("/cameras/{camera_id}/heatmap")
+async def get_heatmap(camera_id: str):
+    """
+    Return the accumulated heatmap rendered over the background as a JPEG image.
+    Poll this endpoint periodically to refresh the heatmap view.
+    """
+    heatmap_svc = get_heatmap_service(camera_id)
+    jpeg_bytes = heatmap_svc.get_heatmap_overlay()
+    return Response(content=jpeg_bytes, media_type="image/jpeg")
+
+
+@router.post("/cameras/{camera_id}/heatmap/reset")
+async def reset_heatmap(camera_id: str):
+    """Reset the heatmap accumulator for a camera (keeps background)."""
+    heatmap_svc = get_heatmap_service(camera_id)
+    heatmap_svc.reset()
+    return {"status": "success", "message": "Heatmap accumulator reset."}

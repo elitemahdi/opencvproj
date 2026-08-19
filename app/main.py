@@ -21,7 +21,7 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     print(f"--- Starting {settings.app_name} v{settings.app_version} ---")
     print(f"Device: {settings.get_device()}")
-    print(f"Faces directory: {settings.faces_dir}")
+
     print(f"YOLO model: {settings.yolo_model_path}")
     print(f"Database: {settings.database_url}")
 

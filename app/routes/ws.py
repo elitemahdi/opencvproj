@@ -11,8 +11,9 @@ import numpy as np
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.deps import FaceDetectionServiceDep, FaceServiceDep, YoloServiceDep
-from app.models import Detection, StreamResponse, ZoneModel
+from app.models import Detection, PersonDetection, StreamResponse, ZoneModel
 from app.services import FaceDetectionService, FaceRecognitionService, YOLOPoseService
+from app.services.heatmap_service import get_heatmap_service
 from app.services.zone_storage import ZoneStorageService
 
 router = APIRouter(tags=["stream"])
@@ -111,6 +112,13 @@ async def camera_stream_websocket(
 ):
     """
     High-performance WebSocket endpoint for real-time camera streaming with role-based zone security.
+
+    Accepted message types:
+      - {"frame": "<base64>"}                         → process frame, send detections + zones
+      - {"zones_update": [...]}                       → bulk replace zones
+      - {"zone_update": [...], "zone_type": "..."}    → single zone update
+      - {"capture_background": true}                  → capture current frame as heatmap background
+        (must be paired with a frame: field in the same message)
     """
     await websocket.accept()
 
@@ -120,6 +128,10 @@ async def camera_stream_websocket(
     # Load initial zones into memory
     active_zones = await ZoneStorageService.get_zones(camera_id)
     tracker = StreamFaceTracker()
+
+    # Heatmap service for this camera
+    heatmap_svc = get_heatmap_service(camera_id)
+    _background_captured = False  # capture once on the first frame automatically
 
     # Send initial zones configuration to client
     await websocket.send_json(
@@ -185,16 +197,23 @@ async def camera_stream_websocket(
 
             # 3. Handle Video Frame (Ultra-fast in-memory processing)
             if "frame" in data:
+                # Decode frame bytes once — reuse for both detection and background capture
+                frame_b64 = data["frame"]
+                capture_bg = data.get("capture_background", False)
+
                 await _process_frame(
                     websocket=websocket,
                     camera_id=camera_id,
-                    frame_data=data["frame"],
+                    frame_data=frame_b64,
                     face_service=face_service,
                     yolo_service=yolo_service,
                     face_detection_service=face_detection_service,
                     zones=active_zones,
                     tracker=tracker,
+                    heatmap_svc=heatmap_svc,
+                    capture_background=capture_bg or not _background_captured,
                 )
+                _background_captured = True
 
     except WebSocketDisconnect:
         pass
@@ -215,8 +234,10 @@ async def _process_frame(
     face_detection_service: FaceDetectionService,
     zones: list[ZoneModel],
     tracker: StreamFaceTracker,
+    heatmap_svc,
+    capture_background: bool = False,
 ) -> None:
-    """Process a single frame with GPU pose detection, cached face recognition, and multi-zone rules."""
+    """Process a single frame with GPU pose detection, cached face recognition, multi-zone rules, and heatmap accumulation."""
     try:
         # 1. Decode base64 frame
         img_bytes = base64.b64decode(frame_data)
@@ -228,18 +249,22 @@ async def _process_frame(
 
         h, w, _ = frame.shape
 
-        # 2. GPU Accelerated YOLO pose detection (1-3ms)
+        # 2. Optionally set this frame as the heatmap background
+        if capture_background:
+            heatmap_svc.set_background(frame)
+
+        # 3. GPU Accelerated YOLO pose detection (1-3ms)
         results = yolo_service.predict(frame)
         detections = yolo_service.extract_detections(frame, results)
 
-        # 3. Fast face tracker with cached identity (0.01ms)
+        # 4. Fast face tracker with cached identity (0.01ms)
         person_identities = tracker.get_and_update_identities(
             frame=frame,
             detections=detections,
             face_service=face_service,
         )
 
-        # 4. Instant multi-zone breach evaluation (0.05ms)
+        # 5. Instant multi-zone breach evaluation (0.05ms)
         updated_detections, alert_messages, overall_alert = face_detection_service.evaluate_detections_and_zones(
             detections=detections,
             person_identities=person_identities,
@@ -248,7 +273,11 @@ async def _process_frame(
             frame_height=h,
         )
 
-        # 5. Build response
+        # 6. Heatmap accumulation — person body centers (no identity needed)
+        if updated_detections:
+            heatmap_svc.add_detections(updated_detections, frame_shape=(h, w))
+
+        # 7. Build response
         response_detections: list[Detection] = []
         for det in updated_detections:
             response_detections.append(
@@ -264,7 +293,7 @@ async def _process_frame(
                 )
             )
 
-        # 6. Overall status message
+        # 8. Overall status message
         if alert_messages:
             summary_msg = " | ".join(alert_messages)
         elif len(response_detections) > 0:
